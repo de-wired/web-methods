@@ -1,0 +1,7 @@
+[submodule "external/libwtf"]
+    path = external/libwtf
+    url = https://github.com/andrewmd5/libwtf.git
+
+[submodule "external/msquic"]
+    path = external/msquic
+    url = https://github.com/microsoft/msquic.git
