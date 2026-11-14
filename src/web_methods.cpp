@@ -1,0 +1,372 @@
+
+#include <web_methods.h>
+#include <netinet/in.h>
+
+#include <cstring>
+
+namespace web_methods {
+
+Event::Event(
+  const std::span<const uint8_t> stream,
+  const wtf_session_t& session,
+  const TransportType reliability
+) : stream(stream),
+  reliability(reliability),
+  session(session) {}
+
+Event::Event(
+  std::vector<uint8_t> stream,
+  const wtf_session_t& session,
+  const TransportType reliability
+  ) : localStream(std::move(stream)),
+    stream(*localStream),
+    reliability(reliability),
+    session(session) {}
+
+void Event::sendStream(const std::span<const uint8_t> buffer) const {
+  const auto sessionHandle = const_cast<wtf_session_t*>(&session);
+
+  switch (reliability) {
+  case TransportType::Unreliable:
+    wtf_session_send_datagram_copy(
+      sessionHandle,
+      buffer.data(),
+      buffer.size()
+    );
+
+    break;
+
+  //case TransportType::Reliable:
+  //  break;
+
+  //case TransportType::ReliableNoReply:
+  //  break;
+
+  default:
+    break;
+
+  }
+}
+
+ServerSocket::StreamContext::StreamContext(
+  const wtf_session_t &session,
+  ServerSocket& socket
+) : session(session), socket(socket) {
+  wtf_session_ref(const_cast<wtf_session_t*>(&session));
+}
+
+ServerSocket::StreamContext::~StreamContext() {
+  wtf_session_unref(const_cast<wtf_session_t*>(&session));
+}
+
+//std::string Event::getClientAddress() const {
+//  return std::string{};
+//  char addressBuffer[INET6_ADDRSTRLEN]{};
+//  size_t length = sizeof(addressBuffer);
+
+//  void *bufferPointer = addressBuffer;
+
+//  wtf_session_get_peer_address(
+//    const_cast<wtf_session_t*>(&session),
+//    &bufferPointer,
+//    &length
+//  );
+
+//  return std::string(addressBuffer);
+//}
+
+ServerSocket::ServerSocket() {
+  certConfig.cert_type = WTF_CERT_TYPE_FILE;
+  contextConfig.log_level = WTF_LOG_LEVEL_NONE;
+
+  serverConfig.draft = WTF_WEBTRANSPORT_DRAFT_AUTO;
+  serverConfig.cert_config = &certConfig;
+
+  serverConfig.connection_validator = &ServerSocket::onConnection;
+  serverConfig.session_callback = &ServerSocket::sessionCallback;
+
+  serverConfig.user_context = this;
+
+  wtf_context_t *contextPtr{};
+
+  const wtf_result_t result = wtf_context_create(
+      &contextConfig,
+      &contextPtr
+  );
+
+  if (result != WTF_SUCCESS || contextPtr == nullptr)
+    throw std::runtime_error("Failed to create WebTransport context");
+
+  context.reset(contextPtr);
+}
+
+
+wtf_connection_decision_t ServerSocket::onConnection(
+  const wtf_connection_request_t* request,
+  wtf_connection_response_t* response,
+  void *context
+  ) {
+
+  return WTF_CONNECTION_ACCEPT;
+}
+
+void ServerSocket::streamCallback(const wtf_stream_event_t *event) {
+  auto *context = static_cast<StreamContext*>(event->user_context);
+
+  if (!context)
+    return;
+
+  auto &socket = static_cast<ServerSocket&>(context->socket);
+  auto &buffer = context->receiveBuffer;
+  const auto &session = static_cast<const wtf_session_t&>(context->session);
+
+  switch (event->type) {
+  case WTF_STREAM_EVENT_DATA_RECEIVED: {
+    std::size_t totalLength = 0;
+
+    for (uint32_t i = 0; i < event->data_received.buffer_count; ++i)
+      totalLength += event->data_received.buffers[i].length;
+
+    buffer.reserve(buffer.size() + totalLength);
+
+    for (uint32_t i = 0; i < event->data_received.buffer_count; ++i) {
+      const auto& [length, data] = event->data_received.buffers[i];
+
+      if (length > 0)
+        buffer.insert(buffer.end(), data, data + length);
+    }
+
+    break;
+  }
+
+  case WTF_STREAM_EVENT_PEER_CLOSED: {
+    const auto transportType = wtf_stream_get_type(event->stream) == WTF_STREAM_BIDIRECTIONAL
+      ? TransportType::Reliable
+      : TransportType::ReliableNoReply;
+
+    const std::span<const uint8_t> stream{buffer};
+    socket.handleClientMethod(stream, session, transportType);
+
+    buffer.clear();
+
+    break;
+  }
+
+  //case WTF_STREAM_EVENT_SEND_COMPLETE: {
+  //  break;
+  //}
+
+  case WTF_STREAM_EVENT_CLOSED: {
+    std::unique_ptr<StreamContext> contextOwner{context};
+    break;
+  }
+
+  //case WTF_STREAM_EVENT_ABORTED: {
+  //  break;
+  //}
+
+  default:
+    break;
+  }
+}
+
+void ServerSocket::sessionCallback(const wtf_session_event_t *session) {
+  auto &sessionHandle = session->session;
+  const auto &socket = static_cast<ServerSocket*>(
+      wtf_session_get_context(sessionHandle)
+  );
+
+  if (!socket)
+    throw std::runtime_error("Failed to pull socket context");
+
+  switch (session->type) {
+  case WTF_SESSION_EVENT_CONNECTED:
+    ++socket->sessionConnections;
+
+    break;
+
+  case WTF_SESSION_EVENT_DISCONNECTED:
+    if (socket->sessionConnections > 0)
+      --socket->sessionConnections;
+
+    break;
+
+  case WTF_SESSION_EVENT_STREAM_OPENED: {
+    if (session->stream_opened.stream_type != WTF_STREAM_BIDIRECTIONAL)
+      return;
+
+    auto *stream = session->stream_opened.stream;
+
+    auto *context = new StreamContext{
+      *session->session,
+      *socket
+    };
+
+    wtf_stream_set_context(stream, context);
+    wtf_stream_set_callback(stream, streamCallback);
+
+    break;
+  }
+
+  case WTF_SESSION_EVENT_DATAGRAM_RECEIVED: {
+    const auto &[length, packet] = session->datagram_received;
+
+    const std::span stream{packet, length};
+    socket->handleClientMethod(stream, *session->session, TransportType::Unreliable);
+
+    break;
+  }
+
+  default:
+    break;
+  }
+};
+
+void ServerSocket::handleClientMethod(const std::span<const uint8_t> stream, const wtf_session_t &session, const TransportType reliability) {
+  if (stream.size() < sizeof(MethodId))
+    return; // Client fault, silently ignore
+
+  MethodId id;
+  std::memcpy(&id, stream.data(), sizeof(id));
+
+  const auto handledStream = stream.subspan(sizeof(id));
+
+  auto& methodMap = getMethodHashMap(reliability);
+
+  methodMutex.lock();
+  const auto method = methodMap.find(id);
+
+  if (method == methodMap.end()) {
+    methodMutex.unlock();
+    return; // Client fault, silently ignore
+  }
+
+  method->second.activeCalls.fetch_add(1, std::memory_order_relaxed);
+  methodMutex.unlock();
+
+  if (method->second.threading == ExecutionModel::Async) {
+    const Event clientEvent{
+      std::vector<uint8_t>(handledStream.begin(), handledStream.end()),
+      session,
+      reliability
+    };
+
+    auto sessionHandle = const_cast<wtf_session_t*>(&session);
+    wtf_session_ref(sessionHandle);
+
+    std::thread([method, clientEvent, sessionHandle]() {
+      try {
+        method->second.call(clientEvent);
+      } catch (...) {}
+
+      method->second.activeCalls.fetch_sub(1, std::memory_order_relaxed);
+      wtf_session_unref(sessionHandle);
+    }).detach();
+  } else {
+    const Event clientEvent{handledStream, session, reliability};
+
+    try {
+      method->second.call(clientEvent);
+    } catch (...) {}
+
+    method->second.activeCalls.fetch_sub(1, std::memory_order_relaxed);
+  }
+}
+
+std::unordered_map<MethodId, ServerSocket::MethodData>& ServerSocket::getMethodHashMap(const TransportType reliability) {
+  switch (reliability) {
+  case TransportType::Unreliable:
+    return unreliableMethods;
+
+  case TransportType::Reliable:
+    return reliableMethods;
+
+  case TransportType::ReliableNoReply:
+    return reliableUnidirectionalMethods;
+
+  default:
+    throw std::invalid_argument("Unsupported transport type");
+  }
+}
+
+void ServerSocket::addClientMethod(const TransportType reliability, const ExecutionModel threading,
+                                   const MethodId id, EventMethod method) {
+  auto& methodMap = getMethodHashMap(reliability);
+  if (methodMap.contains(id))
+    throw std::runtime_error("Client method already registered");
+
+  methodMap.try_emplace(id, std::move(method), threading);
+}
+
+void ServerSocket::removeClientMethod(const TransportType reliability,
+                                      const MethodId id) {
+  auto &methodMap = getMethodHashMap(reliability);
+  std::lock_guard lock(methodMutex);
+
+  const auto method = methodMap.find(id);
+
+  if (method == methodMap.end())
+    throw std::runtime_error("Client method does not exist");
+
+  while (method->second.activeCalls.load(std::memory_order_acquire) != 0)
+    std::this_thread::yield();
+
+  methodMap.erase(method);
+}
+
+void ServerSocket::applyCertificate(const FilePath &cert, const FilePath &key) {
+  certPath = cert.string();
+  certConfig.cert_data.file.cert_path = certPath.c_str();
+
+  keyPath = key.string();
+  certConfig.cert_data.file.key_path = keyPath.c_str();
+}
+
+void ServerSocket::close() {
+  if (!listening)
+    throw std::runtime_error("ServerSocket::stop() called when socket isn't listening");
+
+  if (wtf_server_stop(server.get()) != WTF_SUCCESS)
+    throw std::runtime_error("ServerSocket::stop() failed");
+
+  listening = false;
+}
+
+void ServerSocket::listen(const uint16_t port, const std::string &host) {
+  if (listening)
+    throw std::runtime_error("ServerSocket::listen() called when socket is currently listening");
+
+  serverHost = host;
+
+  serverConfig.host = serverHost.c_str();
+  serverConfig.port = port;
+
+  wtf_server_t *serverPtr{};
+
+  const wtf_result_t result =
+    wtf_server_create(
+      context.get(),
+      &serverConfig,
+      &serverPtr
+    );
+
+  if (result != WTF_SUCCESS || serverPtr == nullptr)
+    throw std::runtime_error("ServerSocket::listen() failed to construct WebTransport server");
+
+  server.reset(serverPtr);
+
+  if (wtf_server_start(server.get()) != WTF_SUCCESS)
+    throw std::runtime_error("ServerSocket::listen() failed to start WebTransport server");
+
+  listening = true;
+}
+
+bool ServerSocket::isListening() const {
+  return listening;
+}
+
+int ServerSocket::getSessionConnections() const {
+  return sessionConnections;
+}
+
+} // namespace web_methods

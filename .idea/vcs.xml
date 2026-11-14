@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="VcsDirectoryMappings">
+    <mapping directory="$PROJECT_DIR$" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/libwtf" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/libwtf/deps/googletest" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/libwtf/msquic" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/clog" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/googletest" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/openssl" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/openssl/cloudflare-quiche" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/openssl/cloudflare-quiche/quiche/deps/boringssl" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/openssl/fuzz/corpora" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/openssl/gost-engine" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/openssl/gost-engine/libprov" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/openssl/krb5" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/openssl/oqs-provider" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/openssl/pkcs11-provider" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/openssl/pkcs11-provider/python-ecdsa" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/openssl/pkcs11-provider/tlsfuzzer" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/openssl/pkcs11-provider/tlslite-ng" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/openssl/pyca-cryptography" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/openssl/python-ecdsa" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/openssl/tlsfuzzer" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/openssl/tlslite-ng" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/openssl/wycheproof" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/quictls" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/quictls/gost-engine" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/quictls/gost-engine/libprov" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/quictls/krb5" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/quictls/oqs-provider" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/quictls/pyca-cryptography" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/quictls/python-ecdsa" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/quictls/tlsfuzzer" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/quictls/tlslite-ng" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/quictls/wycheproof" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/xdp-for-windows" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/xdp-for-windows/submodules/cxplat" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/xdp-for-windows/submodules/cxplat/submodules/googletest" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/xdp-for-windows/submodules/cxplat/submodules/undocked" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/xdp-for-windows/submodules/ndis-driver-library" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/xdp-for-windows/submodules/net-offloads" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/external/msquic/submodules/xdp-for-windows/submodules/wil" vcs="Git" />
+  </component>
+</project>
