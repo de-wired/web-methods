@@ -6,6 +6,7 @@
 
 An RPC-oriented WebTransport networking library for C++
 
+**samples/basic_server.cpp**
 ```cpp
 #include <web_methods.h>
 
@@ -49,3 +50,9 @@ int main() {
   return 0;
 }
 ```
+
+# Features
+
+- WebTransport bidirectional/unidirectional streams and datagrams
+- Lambda function capable client method binding
+- Synchronous and asynchronous execution models
