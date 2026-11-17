@@ -4,6 +4,7 @@
 #include <iostream>
 #include <string>
 
+// define method caller ids
 using namespace web_methods::types;
 enum ClientMethods : MethodId {
   TellServer = 0,

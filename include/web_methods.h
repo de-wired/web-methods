@@ -15,8 +15,12 @@ namespace types {
 
 enum class TransportType {
   Unreliable,
+
   Reliable,
   ReliableNoReply,
+
+  ReliableTranfer,
+  ReliableTransferNoReply
 };
 
 enum class ExecutionModel {
@@ -50,11 +54,23 @@ using WebTransportContext = std::unique_ptr<
 using FilePath = std::filesystem::path;
 
 class Event {
-  std::optional<std::vector<uint8_t>> localStream;
+private:
+  const std::optional<std::vector<uint8_t>> localStream;
 
 public:
-  Event(std::span<const uint8_t> stream, const wtf_session_t& session, TransportType reliability);
-  Event(std::vector<uint8_t> stream, const wtf_session_t& session, TransportType reliability);
+  Event(
+    std::span<const uint8_t> stream,
+    const wtf_session_t &session,
+    TransportType reliability,
+    std::optional<std::reference_wrapper<const wtf_stream_t>> streamSession
+  ); // synchronous event constructor
+
+  Event(
+    std::vector<uint8_t> stream,
+    const wtf_session_t &session,
+    TransportType reliability,
+    std::optional<std::reference_wrapper<const wtf_stream_t>> streamSession
+  ); // asynchronous event constructor
 
   const std::span<const uint8_t> stream;
   const TransportType reliability;
@@ -64,10 +80,10 @@ public:
   }
 
   void send(const char *value) const {
-    if (value == nullptr)
-      return; // Client fault, silently ignore
+    if (!value)
+      return; // client fault, silently ignore
 
-    sendStream(std::span<const uint8_t>(
+    sendStream(std::span(
       reinterpret_cast<const uint8_t*>(value),
       std::char_traits<char>::length(value)
     ));
@@ -80,7 +96,7 @@ public:
       !is_char_pointer_v<T>
     )
   void send(const T& value) const {
-    sendStream(std::span<const uint8_t>(
+    sendStream(std::span(
       reinterpret_cast<const uint8_t*>(std::addressof(value)),
       sizeof(T)
     ));
@@ -111,6 +127,7 @@ public:
 
 private:
   const wtf_session_t &session;
+  const std::optional<std::reference_wrapper<const wtf_stream_t>> streamSession;
 
   void sendStream(std::span<const uint8_t> buffer) const;
 
@@ -187,9 +204,15 @@ private:
   bool listening{false};
   std::atomic<int> sessionConnections{0};
 
-  void addClientMethod(TransportType reliability, ExecutionModel threading, MethodId id, EventMethod method);
-  void handleClientMethod(std::span<const uint8_t> stream, const wtf_session_t &session, TransportType reliability);
   std::unordered_map<MethodId, MethodData>& getMethodHashMap(TransportType reliability);
+  void addClientMethod(TransportType reliability, ExecutionModel threading, MethodId id, EventMethod method);
+
+  void handleClientMethod(
+    std::span<const uint8_t> stream,
+    const wtf_session_t &session,
+    TransportType reliability,
+    std::optional<std::reference_wrapper<const wtf_stream_t>> streamSession = std::nullopt
+  );
 
   static wtf_connection_decision_t onConnection(
     const wtf_connection_request_t* request,
