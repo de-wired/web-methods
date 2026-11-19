@@ -3,10 +3,11 @@
 
 #include <iostream>
 #include <string>
+#include <format>
 
-// define method caller ids
+// define method ids
 using namespace web_methods::types;
-enum ClientMethods : MethodId {
+enum class ClientMethods : MethodId {
   TellServer = 0,
   AskServerQuestion = 1,
   GetServerTimeZone = 2
@@ -15,12 +16,14 @@ enum ClientMethods : MethodId {
 int main() {
   web_methods::ServerSocket socket;
 
-  // bind a lambda function synchronously over unreliable transport (Webtransport Datagrams)
-  socket.onClientEvent(TransportType::Unreliable, ExecutionModel::Sync, ClientMethods::TellServer, [](const web_methods::Event& event) {
+  // bind a lambda function synchronously over reliable transport (WebTransport bidirectional streams)
+  socket.onClientEvent(TransportType::Reliable, ExecutionModel::Sync, ClientMethods::TellServer, [](const web_methods::Event& event) {
     const std::string message{event.stream.begin(), event.stream.end()};
-    std::cout << "Client said: " << message << '\n';
+    const std::string client{event.getClientAddress()};
 
-    return std::string{"Hello Client!"};
+    std::cout << client << " said: " << message << '\n';
+
+    return std::format("Hello {}!", client);
   });
 
   const std::filesystem::path key{"server.key"};

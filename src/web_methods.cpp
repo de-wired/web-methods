@@ -1,11 +1,20 @@
 
 #include <web_methods.h>
 
-#include <netinet/in.h>
 #include <cstring>
+#include <iostream>
+
+#ifdef _WIN32
+    #include <winsock2.h>
+    #include <ws2tcpip.h>
+#else
+    #include <sys/socket.h>
+    #include <netdb.h>
+#endif
 
 namespace web_methods {
 
+// synchronous event constructor
 Event::Event(
   const std::span<const uint8_t> stream,
   const wtf_session_t& session,
@@ -16,6 +25,7 @@ Event::Event(
   session(session),
   streamSession(streamSession) {}
 
+// asynchronous event constructor
 Event::Event(
   std::vector<uint8_t> stream,
   const wtf_session_t& session,
@@ -29,12 +39,10 @@ Event::Event(
 
 
 void Event::sendStream(const std::span<const uint8_t> buffer) const {
-  const auto sessionHandle = const_cast<wtf_session_t*>(&session);
-
   switch (reliability) {
   case TransportType::Unreliable:
     wtf_session_send_datagram_copy(
-      sessionHandle,
+      const_cast<wtf_session_t*>(&session),
       buffer.data(),
       buffer.size()
     );
@@ -42,10 +50,8 @@ void Event::sendStream(const std::span<const uint8_t> buffer) const {
     break;
 
   case TransportType::Reliable: {
-    const auto streamSessionHandle = const_cast<wtf_stream_t*>(&streamSession->get());
-
     wtf_stream_send_copy(
-      streamSessionHandle,
+      const_cast<wtf_stream_t*>(&streamSession->get()),
       buffer.data(),
       buffer.size(),
       false
@@ -63,6 +69,39 @@ void Event::sendStream(const std::span<const uint8_t> buffer) const {
   }
 }
 
+std::string Event::getClientAddress() const {
+  sockaddr_storage address{};
+  size_t addressSize = sizeof(address);
+
+  const wtf_result_t result = wtf_session_get_peer_address(
+      const_cast<wtf_session_t*>(&session),
+      &address,
+      &addressSize
+  );
+
+  if (result != WTF_SUCCESS)
+    return {};
+
+  char host[NI_MAXHOST]{};
+
+  const int status = getnameinfo(
+    reinterpret_cast<const sockaddr*>(&address),
+    static_cast<socklen_t>(addressSize),
+    host,
+    sizeof(host),
+    nullptr,
+    0,
+    NI_NUMERICHOST
+  );
+
+  if (status != 0)
+    return {};
+
+  return std::string{host};
+}
+
+
+
 ServerSocket::StreamContext::StreamContext(
   const wtf_session_t &session,
   ServerSocket& socket
@@ -74,21 +113,7 @@ ServerSocket::StreamContext::~StreamContext() {
   wtf_session_unref(const_cast<wtf_session_t*>(&session));
 }
 
-//std::string Event::getClientAddress() const {
-//  return std::string{};
-//  char addressBuffer[INET6_ADDRSTRLEN]{};
-//  size_t length = sizeof(addressBuffer);
 
-//  void *bufferPointer = addressBuffer;
-
-//  wtf_session_get_peer_address(
-//    const_cast<wtf_session_t*>(&session),
-//    &bufferPointer,
-//    &length
-//  );
-
-//  return std::string(addressBuffer);
-//}
 
 ServerSocket::ServerSocket() {
   certConfig.cert_type = WTF_CERT_TYPE_FILE;
@@ -114,7 +139,6 @@ ServerSocket::ServerSocket() {
 
   context.reset(contextPtr);
 }
-
 
 wtf_connection_decision_t ServerSocket::onConnection(
   const wtf_connection_request_t* request,
@@ -160,25 +184,17 @@ void ServerSocket::streamCallback(const wtf_stream_event_t *event) {
       : TransportType::ReliableNoReply;
 
     const std::span<const uint8_t> stream{buffer};
-    socket.handleClientMethod(stream, session, transportType);
+    socket.callMethod(stream, session, transportType, std::cref(*event->stream));
 
     buffer.clear();
 
     break;
   }
 
-  //case WTF_STREAM_EVENT_SEND_COMPLETE: {
-  //  break;
-  //}
-
   case WTF_STREAM_EVENT_CLOSED: {
     std::unique_ptr<StreamContext> contextOwner{context};
     break;
   }
-
-  //case WTF_STREAM_EVENT_ABORTED: {
-  //  break;
-  //}
 
   default:
     break;
@@ -227,7 +243,7 @@ void ServerSocket::sessionCallback(const wtf_session_event_t *session) {
     const auto &[length, packet] = session->datagram_received;
 
     const std::span stream{packet, length};
-    socket->handleClientMethod(stream, *session->session, TransportType::Unreliable);
+    socket->callMethod(stream, *session->session, TransportType::Unreliable);
 
     break;
   }
@@ -237,7 +253,12 @@ void ServerSocket::sessionCallback(const wtf_session_event_t *session) {
   }
 };
 
-void ServerSocket::handleClientMethod(const std::span<const uint8_t> stream, const wtf_session_t &session, const TransportType reliability, const std::optional<std::reference_wrapper<const wtf_stream_t>> streamSession) {
+void ServerSocket::callMethod(
+  const std::span<const uint8_t> stream,
+  const wtf_session_t &session,
+  const TransportType reliability,
+  const std::optional<std::reference_wrapper<const wtf_stream_t>> streamSession)
+{
   if (stream.size() < sizeof(MethodId))
     return; // Client fault, silently ignore
 
@@ -259,17 +280,20 @@ void ServerSocket::handleClientMethod(const std::span<const uint8_t> stream, con
   method->second.activeCalls.fetch_add(1, std::memory_order_relaxed);
   methodMutex.unlock();
 
+  const bool isStreamSession = static_cast<bool>(streamSession);
+  const auto streamHandle = const_cast<wtf_stream_t*>(&streamSession->get());
+
+  std::cout << isStreamSession << "\n";
+
   if (method->second.threading == ExecutionModel::Async) {
     const Event clientEvent{
-      std::vector<uint8_t>(handledStream.begin(), handledStream.end()),
+      std::vector(handledStream.begin(), handledStream.end()),
       session,
       reliability,
       streamSession
     };
 
     const auto sessionHandle = const_cast<wtf_session_t*>(&session);
-    const bool isStreamSession = static_cast<bool>(streamSession);
-    const auto streamHandle = const_cast<wtf_stream_t*>(&streamSession->get());
 
     wtf_session_ref(sessionHandle);
 
@@ -284,8 +308,10 @@ void ServerSocket::handleClientMethod(const std::span<const uint8_t> stream, con
       method->second.activeCalls.fetch_sub(1, std::memory_order_relaxed);
 
       // dereference in unwinding order to avoid ub
-      if (isStreamSession)
-        wtf_stream_ref(streamHandle);
+      if (isStreamSession) {
+        wtf_stream_close(streamHandle);
+        wtf_stream_unref(streamHandle);
+      }
 
       wtf_session_unref(sessionHandle);
     }).detach();
@@ -301,11 +327,17 @@ void ServerSocket::handleClientMethod(const std::span<const uint8_t> stream, con
       method->second.call(clientEvent);
     } catch (...) {}
 
+    if (isStreamSession)
+      wtf_stream_close(streamHandle);
+
     method->second.activeCalls.fetch_sub(1, std::memory_order_relaxed);
   }
 }
 
-std::unordered_map<MethodId, ServerSocket::MethodData>& ServerSocket::getMethodHashMap(const TransportType reliability) {
+std::unordered_map<
+  MethodId,
+  ServerSocket::MethodData
+>& ServerSocket::getMethodHashMap(const TransportType reliability) {
   switch (reliability) {
   case TransportType::Unreliable:
     return unreliableMethods;
@@ -321,8 +353,12 @@ std::unordered_map<MethodId, ServerSocket::MethodData>& ServerSocket::getMethodH
   }
 }
 
-void ServerSocket::addClientMethod(const TransportType reliability, const ExecutionModel threading,
-                                   const MethodId id, EventMethod method) {
+void ServerSocket::addClientMethod(
+  const TransportType reliability,
+  const ExecutionModel threading,
+  const MethodId id,
+  EventMethod method)
+{
   auto& methodMap = getMethodHashMap(reliability);
   if (methodMap.contains(id))
     throw std::logic_error("Client method already registered");
@@ -330,8 +366,7 @@ void ServerSocket::addClientMethod(const TransportType reliability, const Execut
   methodMap.try_emplace(id, std::move(method), threading);
 }
 
-void ServerSocket::removeClientMethod(const TransportType reliability,
-                                      const MethodId id) {
+void ServerSocket::removeClientMethod(const TransportType reliability, const MethodId id) {
   auto &methodMap = getMethodHashMap(reliability);
   std::lock_guard lock(methodMutex);
 

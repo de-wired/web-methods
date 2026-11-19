@@ -15,12 +15,8 @@ namespace types {
 
 enum class TransportType {
   Unreliable,
-
   Reliable,
-  ReliableNoReply,
-
-  ReliableTranfer,
-  ReliableTransferNoReply
+  ReliableNoReply
 };
 
 enum class ExecutionModel {
@@ -32,6 +28,8 @@ using MethodId = uint32_t;
 
 }
 using namespace types;
+
+
 
 template<typename T>
 inline constexpr bool is_char_pointer_v =
@@ -52,6 +50,8 @@ using WebTransportContext = std::unique_ptr<
 >;
 
 using FilePath = std::filesystem::path;
+
+
 
 class Event {
 private:
@@ -123,7 +123,7 @@ public:
     sendStream(buffer);
   };
 
-  //std::string getClientAddress() const;
+  [[nodiscard]] std::string getClientAddress() const;
 
 private:
   const wtf_session_t &session;
@@ -140,8 +140,27 @@ public:
 
   //bool onClientSession();
 
+  template <typename ClientMethodEnum, typename ClientMethod>
+    requires (
+      std::is_enum_v<ClientMethodEnum> &&
+      std::is_same_v<std::underlying_type_t<ClientMethodEnum>, MethodId>
+    )
+  void onClientEvent(
+    const TransportType reliability,
+    const ExecutionModel threading,
+    const ClientMethodEnum id,
+    ClientMethod&& method
+  ) {
+    onClientEvent(
+      reliability,
+      threading,
+      static_cast<MethodId>(id),
+      std::forward<ClientMethod>(method)
+    );
+  }
+
   template<typename ClientMethod>
-  requires std::invocable<ClientMethod, Event>
+    requires std::invocable<ClientMethod, Event>
   void onClientEvent(const TransportType reliability, const ExecutionModel threading, const MethodId id, ClientMethod&& method) {
     using ReturnType = std::invoke_result_t<ClientMethod, Event>;
 
@@ -207,7 +226,7 @@ private:
   std::unordered_map<MethodId, MethodData>& getMethodHashMap(TransportType reliability);
   void addClientMethod(TransportType reliability, ExecutionModel threading, MethodId id, EventMethod method);
 
-  void handleClientMethod(
+  void callMethod(
     std::span<const uint8_t> stream,
     const wtf_session_t &session,
     TransportType reliability,
