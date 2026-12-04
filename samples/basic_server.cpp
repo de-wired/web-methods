@@ -5,10 +5,11 @@
 #include <string>
 #include <format>
 
-// define method ids
 using namespace web_methods::types;
+using namespace web_methods::data_sizes;
+
 enum class ClientMethods : MethodId {
-  TellServer = 0,
+  SendMessage = 0,
   AskServerQuestion = 1,
   GetServerTimeZone = 2
 };
@@ -16,8 +17,12 @@ enum class ClientMethods : MethodId {
 int main() {
   web_methods::ServerSocket socket;
 
+  // set a flush threshold of 128 bytes to prevent memory overflow from oversized client streams
+  socket.setMethodStreamLimit(ClientMethods::SendMessage, 128);
+  //socket.setMethodStreamLimit(ClientMethods::SendMessage, 4 * MiB);
+
   // bind a lambda function synchronously over reliable transport (WebTransport bidirectional streams)
-  socket.onClientEvent(TransportType::Reliable, ExecutionModel::Sync, ClientMethods::TellServer, [](const web_methods::Event& event) {
+  socket.onClientEvent(TransportType::Reliable, ExecutionModel::Sync, ClientMethods::SendMessage, [](const web_methods::Event &event) {
     const std::string message{event.stream.begin(), event.stream.end()};
     const std::string client{event.getClientAddress()};
 

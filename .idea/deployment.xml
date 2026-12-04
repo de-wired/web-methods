@@ -15,6 +15,7 @@
             <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-debug-linux" />
             <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-debug-windows" />
             <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-release-windows" />
+            <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-windows" />
             <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-release-windows" />
           </excludedPaths>
         </serverdata>

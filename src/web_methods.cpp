@@ -1,9 +1,5 @@
 
-#include <web_methods.h>
-
-#include <cstring>
-#include <iostream>
-
+#include <ranges>
 #ifdef _WIN32
     #include <winsock2.h>
     #include <ws2tcpip.h>
@@ -11,6 +7,11 @@
     #include <sys/socket.h>
     #include <netdb.h>
 #endif
+
+#include <web_methods.h>
+
+#include <cstring>
+#include <iostream>
 
 namespace web_methods {
 
@@ -32,11 +33,10 @@ Event::Event(
   const TransportType reliability,
   const std::optional<std::reference_wrapper<const wtf_stream_t>> streamSession
 ) : localStream(std::move(stream)),
-   stream(*localStream),
-   reliability(reliability),
-   session(session),
-   streamSession(streamSession) {}
-
+  stream(*localStream),
+  reliability(reliability),
+  session(session),
+  streamSession(streamSession) {}
 
 void Event::sendStream(const std::span<const uint8_t> buffer) const {
   switch (reliability) {
@@ -140,6 +140,29 @@ ServerSocket::ServerSocket() {
   context.reset(contextPtr);
 }
 
+ServerSocket::~ServerSocket() {
+  {
+    std::lock_guard lock(methodsMutex);
+    stopping = true;
+  }
+
+  if (listening)
+    close();
+
+  for (auto &method : methodsMap | std::views::values) {
+    while (method.activeCalls.load(std::memory_order_acquire) != 0)
+      std::this_thread::yield();
+  }
+
+  {
+    std::vector<std::jthread> workers;
+
+    std::lock_guard lock(workerMutex);
+    workers.swap(workerThreads);
+  }
+
+}
+
 wtf_connection_decision_t ServerSocket::onConnection(
   const wtf_connection_request_t* request,
   wtf_connection_response_t* response,
@@ -156,8 +179,11 @@ void ServerSocket::streamCallback(const wtf_stream_event_t *event) {
     return;
 
   auto &socket = static_cast<ServerSocket&>(context->socket);
-  auto &buffer = context->receiveBuffer;
   const auto &session = static_cast<const wtf_session_t&>(context->session);
+
+  std::vector<uint8_t> &buffer = context->receiveBuffer;
+  std::optional<MethodId> &id = context->earlyMethodId;
+  size_t &flushThreshold = context->dataFlushThreshold;
 
   switch (event->type) {
   case WTF_STREAM_EVENT_DATA_RECEIVED: {
@@ -165,6 +191,16 @@ void ServerSocket::streamCallback(const wtf_stream_event_t *event) {
 
     for (uint32_t i = 0; i < event->data_received.buffer_count; ++i)
       totalLength += event->data_received.buffers[i].length;
+
+    if (flushThreshold != 0 && (buffer.size() > flushThreshold ||
+     totalLength > flushThreshold - buffer.size())) {
+      context->allowAccumulation = false;
+
+      buffer.clear(); // client has violated the size threshold, immediately flush the data and terminate the stream
+      wtf_stream_close(event->stream);
+
+      break;
+    }
 
     buffer.reserve(buffer.size() + totalLength);
 
@@ -175,10 +211,47 @@ void ServerSocket::streamCallback(const wtf_stream_event_t *event) {
         buffer.insert(buffer.end(), data, data + length);
     }
 
+    if (!id.has_value()) {
+      if (buffer.size() < sizeof(MethodId))
+        break;
+
+      id.emplace();
+      std::memcpy(&id.value(), buffer.data(), sizeof(MethodId));
+
+      {
+        std::lock_guard lock(socket.methodsMutex);
+
+        const auto methodDataEntry = socket.methodsDataMap.find(id.value());
+
+        if (methodDataEntry == socket.methodsDataMap.end()) {
+          // technically the client didn't do anything wrong,
+          // however at this stage the memory or logic is probably busted so it's best to terminate the stream
+          // since we cannot throw exceptions in a c callback boundary
+          context->allowAccumulation = false;
+
+          buffer.clear();
+          wtf_stream_close(event->stream);
+          break;
+        }
+
+        flushThreshold = methodDataEntry->second.streamMaxThreshold;
+      }
+
+      if (flushThreshold != 0 && buffer.size() > flushThreshold) {
+        context->allowAccumulation = false;
+        buffer.clear();
+        wtf_stream_close(event->stream);
+        break;
+      }
+    }
+
     break;
   }
 
   case WTF_STREAM_EVENT_PEER_CLOSED: {
+    if (!context->allowAccumulation)
+      break;
+
     const auto transportType = wtf_stream_get_type(event->stream) == WTF_STREAM_BIDIRECTIONAL
       ? TransportType::Reliable
       : TransportType::ReliableNoReply;
@@ -208,7 +281,8 @@ void ServerSocket::sessionCallback(const wtf_session_event_t *session) {
   );
 
   if (!socket)
-    throw std::runtime_error("Failed to pull socket context");
+    // c callback boundary, throwing an exception is undefined
+    return;
 
   switch (session->type) {
   case WTF_SESSION_EVENT_CONNECTED:
@@ -223,9 +297,6 @@ void ServerSocket::sessionCallback(const wtf_session_event_t *session) {
     break;
 
   case WTF_SESSION_EVENT_STREAM_OPENED: {
-    if (session->stream_opened.stream_type != WTF_STREAM_BIDIRECTIONAL)
-      return;
-
     auto *stream = session->stream_opened.stream;
 
     auto *context = new StreamContext{
@@ -260,61 +331,85 @@ void ServerSocket::callMethod(
   const std::optional<std::reference_wrapper<const wtf_stream_t>> streamSession)
 {
   if (stream.size() < sizeof(MethodId))
-    return; // Client fault, silently ignore
+    return; // client fault, silently ignore
 
   MethodId id;
-  std::memcpy(&id, stream.data(), sizeof(id));
+  std::memcpy(&id, stream.data(), sizeof(MethodId));
 
   const auto handledStream = stream.subspan(sizeof(id));
 
-  auto& methodMap = getMethodHashMap(reliability);
+  MethodHandle *method{nullptr};
 
-  methodMutex.lock();
-  const auto method = methodMap.find(id);
+  {
+    std::lock_guard lock(methodsMutex);
 
-  if (method == methodMap.end()) {
-    methodMutex.unlock();
-    return; // Client fault, silently ignore
+    if (stopping)
+      return;
+
+    const auto methodElement = methodsMap.find(id);
+
+    if (methodElement == methodsMap.end()) {
+      return; // client fault, silently ignore
+    }
+
+    if (methodElement->second.reliability != reliability) {
+      return; // client fault, silently ignore
+    }
+
+    method = &methodElement->second;
+    method->activeCalls.fetch_add(1, std::memory_order_relaxed);
   }
 
-  method->second.activeCalls.fetch_add(1, std::memory_order_relaxed);
-  methodMutex.unlock();
 
   const bool isStreamSession = static_cast<bool>(streamSession);
-  const auto streamHandle = const_cast<wtf_stream_t*>(&streamSession->get());
+  const auto streamHandle = streamSession
+    ? const_cast<wtf_stream_t*>(&streamSession->get())
+    : nullptr;
 
-  std::cout << isStreamSession << "\n";
+  if (method->threading == ExecutionModel::Async) {
+    {
+      const auto sessionHandle = const_cast<wtf_session_t *>(&session);
+      std::lock_guard lock(workerMutex);
 
-  if (method->second.threading == ExecutionModel::Async) {
-    const Event clientEvent{
-      std::vector(handledStream.begin(), handledStream.end()),
-      session,
-      reliability,
-      streamSession
-    };
+      wtf_session_ref(sessionHandle);
 
-    const auto sessionHandle = const_cast<wtf_session_t*>(&session);
+      if (isStreamSession)
+        wtf_stream_ref(streamHandle);
 
-    wtf_session_ref(sessionHandle);
+      workerThreads.emplace_back([
+        method,
+        sessionHandle,
+        isStreamSession,
+        streamHandle,
+        handledStream = std::vector(
+          handledStream.begin(),
+          handledStream.end()
+        ),
+        reliability,
+        streamSession
+      ] mutable {
+        const Event clientEvent{
+          std::move(handledStream),
+          *sessionHandle,
+          reliability,
+          streamSession
+        };
 
-    if (isStreamSession)
-      wtf_stream_ref(streamHandle);
+        try {
+          method->call(clientEvent);
+        } catch (...) {}
 
-    std::thread([method, clientEvent, sessionHandle, isStreamSession, streamHandle]() {
-      try {
-        method->second.call(clientEvent);
-      } catch (...) {}
+        method->activeCalls.fetch_sub(1, std::memory_order_release);
 
-      method->second.activeCalls.fetch_sub(1, std::memory_order_relaxed);
+        // dereference in unwinding order to avoid ub
+        if (isStreamSession) {
+          wtf_stream_close(streamHandle);
+          wtf_stream_unref(streamHandle);
+        }
 
-      // dereference in unwinding order to avoid ub
-      if (isStreamSession) {
-        wtf_stream_close(streamHandle);
-        wtf_stream_unref(streamHandle);
-      }
-
-      wtf_session_unref(sessionHandle);
-    }).detach();
+        wtf_session_unref(sessionHandle);
+      });
+    }
   } else {
     const Event clientEvent{
       handledStream,
@@ -324,32 +419,13 @@ void ServerSocket::callMethod(
     };
 
     try {
-      method->second.call(clientEvent);
+      method->call(clientEvent);
     } catch (...) {}
 
     if (isStreamSession)
       wtf_stream_close(streamHandle);
 
-    method->second.activeCalls.fetch_sub(1, std::memory_order_relaxed);
-  }
-}
-
-std::unordered_map<
-  MethodId,
-  ServerSocket::MethodData
->& ServerSocket::getMethodHashMap(const TransportType reliability) {
-  switch (reliability) {
-  case TransportType::Unreliable:
-    return unreliableMethods;
-
-  case TransportType::Reliable:
-    return reliableMethods;
-
-  case TransportType::ReliableNoReply:
-    return reliableUnidirectionalMethods;
-
-  default:
-    throw std::invalid_argument("Unsupported transport type");
+    method->activeCalls.fetch_sub(1, std::memory_order_release);
   }
 }
 
@@ -357,28 +433,57 @@ void ServerSocket::addClientMethod(
   const TransportType reliability,
   const ExecutionModel threading,
   const MethodId id,
-  EventMethod method)
+  const EventMethod &method)
 {
-  auto& methodMap = getMethodHashMap(reliability);
-  if (methodMap.contains(id))
-    throw std::logic_error("Client method already registered");
+  std::lock_guard lock(methodsMutex);
 
-  methodMap.try_emplace(id, std::move(method), threading);
+  methodsDataMap.try_emplace(id);
+
+  if (auto [it, inserted] =
+    methodsMap.try_emplace(id, method, reliability, threading);
+    !inserted)
+    throw std::logic_error("Client method already registered");
 }
 
-void ServerSocket::removeClientMethod(const TransportType reliability, const MethodId id) {
-  auto &methodMap = getMethodHashMap(reliability);
-  std::lock_guard lock(methodMutex);
+void ServerSocket::removeMethod(const MethodId id, MethodRemovalScope removalScope) {
+  {
+    std::lock_guard lock(methodsMutex);
 
-  const auto method = methodMap.find(id);
+    const auto method = methodsMap.find(id);
 
-  if (method == methodMap.end())
-    throw std::logic_error("Client method does not exist");
+    if (method == methodsMap.end())
+      throw std::logic_error("Client method does not exist");
 
-  while (method->second.activeCalls.load(std::memory_order_acquire) != 0)
-    std::this_thread::yield();
+    while (method->second.activeCalls.load(std::memory_order_acquire) != 0)
+      std::this_thread::yield();
 
-  methodMap.erase(method);
+    methodsMap.erase(method);
+  }
+
+  if (removalScope == MethodRemovalScope::RemoveWithData)
+    removeMethodData(id);
+}
+
+void ServerSocket::removeMethodData(const MethodId id) {
+  std::lock_guard lock(methodsMutex);
+
+  const auto methodData = methodsDataMap.find(id);
+
+  if (methodData == methodsDataMap.end())
+    throw std::logic_error("Client method data does not exist");
+
+  if (methodsMap.contains(id)) {
+    methodData->second = MethodData{};
+  } else {
+    methodsDataMap.erase(methodData);
+  }
+}
+
+void ServerSocket::setMethodStreamLimit(const MethodId id, const size_t threshold) {
+  std::lock_guard lock(methodsMutex);
+
+  auto [methodData, inserted] = methodsDataMap.try_emplace(id);
+  methodData->second.streamMaxThreshold = threshold;
 }
 
 void ServerSocket::applyCertificate(const FilePath &cert, const FilePath &key) {
