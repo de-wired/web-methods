@@ -1,9 +1,9 @@
 
-#include <web_methods.h>
+#include <server_socket.h>
 
+#include <format>
 #include <iostream>
 #include <string>
-#include <format>
 
 using namespace web_methods::types;
 using namespace web_methods::data_sizes;
@@ -22,7 +22,7 @@ int main() {
   //socket.setMethodStreamLimit(ClientMethods::SendMessage, 4 * MiB);
 
   // bind a lambda function synchronously over reliable transport (WebTransport bidirectional streams)
-  socket.onClientEvent(TransportType::Reliable, ExecutionModel::Sync, ClientMethods::SendMessage, [](const web_methods::Event &event) {
+  socket.onClientEvent(TransportType::Reliable, ExecutionModel::Sync, ClientMethods::SendMessage, [](const web_methods::ClientEvent &event) {
     const std::string message{event.stream.begin(), event.stream.end()};
     const std::string client{event.getClientAddress()};
 

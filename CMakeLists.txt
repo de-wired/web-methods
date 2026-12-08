@@ -44,7 +44,8 @@ target_include_directories(msquic INTERFACE
 add_external_subproject(libwtf)
 
 add_library(web_methods STATIC
-        src/web_methods.cpp
+        src/server_socket.cpp
+        src/client_event.cpp
         src/web_methods/tls.cpp
 )
 

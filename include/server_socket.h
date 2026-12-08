@@ -65,27 +65,27 @@ concept MethodEnum =
 
 
 
-class Event {
+class ClientEvent {
 private:
   const std::optional<std::vector<uint8_t>> localStream;
 
 public:
-  Event(
+  ClientEvent(
     std::span<const uint8_t> stream,
     const wtf_session_t &session,
     TransportType reliability,
     std::optional<std::reference_wrapper<const wtf_stream_t>> streamSession
   ); // synchronous event constructor
 
-  Event(
+  ClientEvent(
     std::vector<uint8_t> stream,
     const wtf_session_t &session,
     TransportType reliability,
     std::optional<std::reference_wrapper<const wtf_stream_t>> streamSession
   ); // asynchronous event constructor
 
-  Event(const Event&) = delete;
-  Event& operator=(const Event&) = delete;
+  ClientEvent(const ClientEvent&) = delete;
+  ClientEvent& operator=(const ClientEvent&) = delete;
 
   const std::span<const uint8_t> stream;
   const TransportType reliability;
@@ -201,20 +201,20 @@ public:
   /// @param id Unique identifier for the callback
   /// @param callback Callback invoked when remotely called by a client
   template<typename ClientMethod>
-    requires std::invocable<ClientMethod, Event>
+    requires std::invocable<ClientMethod, ClientEvent>
   void onClientEvent(
     const TransportType reliability,
     const ExecutionModel threading,
     const MethodId id,
     ClientMethod&& callback
   ) {
-    using ReturnType = std::invoke_result_t<ClientMethod, const Event&>;
+    using ReturnType = std::invoke_result_t<ClientMethod, const ClientEvent&>;
 
     addClientMethod(
       reliability,
       threading,
       id,
-      [method = std::forward<ClientMethod>(callback)](const Event& event) mutable {
+      [method = std::forward<ClientMethod>(callback)](const ClientEvent& event) mutable {
         if constexpr (std::is_void_v<ReturnType>) {
           std::invoke(method, event);
         } else {
@@ -250,7 +250,7 @@ public:
   [[nodiscard]] int getSessionConnections() const;
 
 private:
-  using EventMethod = std::function<void(const Event&)>;
+  using EventMethod = std::function<void(const ClientEvent&)>;
 
   using WebTransportServer = std::unique_ptr<
     wtf_server_t,

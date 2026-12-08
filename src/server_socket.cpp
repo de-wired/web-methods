@@ -1,106 +1,12 @@
 
 #include <ranges>
-#ifdef _WIN32
-    #include <winsock2.h>
-    #include <ws2tcpip.h>
-#else
-    #include <sys/socket.h>
-    #include <netdb.h>
-#endif
 
-#include <web_methods.h>
+#include <server_socket.h>
 
 #include <cstring>
 #include <iostream>
 
 namespace web_methods {
-
-// synchronous event constructor
-Event::Event(
-  const std::span<const uint8_t> stream,
-  const wtf_session_t& session,
-  const TransportType reliability,
-  const std::optional<std::reference_wrapper<const wtf_stream_t>> streamSession
-) : stream(stream),
-  reliability(reliability),
-  session(session),
-  streamSession(streamSession) {}
-
-// asynchronous event constructor
-Event::Event(
-  std::vector<uint8_t> stream,
-  const wtf_session_t& session,
-  const TransportType reliability,
-  const std::optional<std::reference_wrapper<const wtf_stream_t>> streamSession
-) : localStream(std::move(stream)),
-  stream(*localStream),
-  reliability(reliability),
-  session(session),
-  streamSession(streamSession) {}
-
-void Event::sendStream(const std::span<const uint8_t> buffer) const {
-  switch (reliability) {
-  case TransportType::Unreliable:
-    wtf_session_send_datagram_copy(
-      const_cast<wtf_session_t*>(&session),
-      buffer.data(),
-      buffer.size()
-    );
-
-    break;
-
-  case TransportType::Reliable: {
-    wtf_stream_send_copy(
-      const_cast<wtf_stream_t*>(&streamSession->get()),
-      buffer.data(),
-      buffer.size(),
-      false
-    );
-
-    break;
-  }
-
-  case TransportType::ReliableNoReply:
-    throw std::logic_error("Cannot send or return data to client on a unidirectional stream");
-
-  default:
-    break;
-
-  }
-}
-
-std::string Event::getClientAddress() const {
-  sockaddr_storage address{};
-  size_t addressSize = sizeof(address);
-
-  const wtf_result_t result = wtf_session_get_peer_address(
-      const_cast<wtf_session_t*>(&session),
-      &address,
-      &addressSize
-  );
-
-  if (result != WTF_SUCCESS)
-    return {};
-
-  char host[NI_MAXHOST]{};
-
-  const int status = getnameinfo(
-    reinterpret_cast<const sockaddr*>(&address),
-    static_cast<socklen_t>(addressSize),
-    host,
-    sizeof(host),
-    nullptr,
-    0,
-    NI_NUMERICHOST
-  );
-
-  if (status != 0)
-    return {};
-
-  return std::string{host};
-}
-
-
 
 ServerSocket::StreamContext::StreamContext(
   const wtf_session_t &session,
@@ -252,7 +158,8 @@ void ServerSocket::streamCallback(const wtf_stream_event_t *event) {
     if (!context->allowAccumulation)
       break;
 
-    const auto transportType = wtf_stream_get_type(event->stream) == WTF_STREAM_BIDIRECTIONAL
+    const auto transportType = wtf_stream_get_type(event->stream)
+    == WTF_STREAM_BIDIRECTIONAL
       ? TransportType::Reliable
       : TransportType::ReliableNoReply;
 
@@ -388,7 +295,7 @@ void ServerSocket::callMethod(
         reliability,
         streamSession
       ] mutable {
-        const Event clientEvent{
+        const ClientEvent clientEvent{
           std::move(handledStream),
           *sessionHandle,
           reliability,
@@ -411,7 +318,7 @@ void ServerSocket::callMethod(
       });
     }
   } else {
-    const Event clientEvent{
+    const ClientEvent clientEvent{
       handledStream,
       session,
       reliability,
