@@ -122,7 +122,7 @@ void ServerSocket::streamCallback(const wtf_stream_event_t *event) {
         break;
 
       id.emplace();
-      std::memcpy(&id.value(), buffer.data(), sizeof(MethodId));
+      std::memcpy(&id.value(), buffer.data(), sizeof(id.value()));
 
       {
         std::lock_guard lock(socket.methodsMutex);
@@ -241,7 +241,7 @@ void ServerSocket::callMethod(
     return; // client fault, silently ignore
 
   MethodId id;
-  std::memcpy(&id, stream.data(), sizeof(MethodId));
+  std::memcpy(&id, stream.data(), sizeof(id));
 
   const auto handledStream = stream.subspan(sizeof(id));
 
